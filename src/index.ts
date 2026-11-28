@@ -1,10 +1,20 @@
 import { Router } from 'express';
 import authRouter from './routes/auth.routes';
+import bannerRouter from './routes/banner.routes';
+import faqRouter from './routes/faq.routes';
+import menuRouter from './routes/menu.routes';
+import ratingRouter from './routes/rating.routes';
+import storyRouter from './routes/story.routes';
 import uploadRouter from './routes/upload.routes';
 
 const mainRouter = Router();
 
 mainRouter.use('/auth', authRouter);
-mainRouter.use('/admin/upload', uploadRouter);
+mainRouter.use('/admin/uploads', uploadRouter);
+mainRouter.use('/', bannerRouter);
+mainRouter.use('/', faqRouter);
+mainRouter.use('/', storyRouter);
+mainRouter.use('/', menuRouter);
+mainRouter.use('/', ratingRouter);
 
 export default mainRouter;

@@ -154,10 +154,9 @@ export const stories = pgTable(
   {
     ...baseColumns(),
     title: varchar('title', { length: 200 }).notNull(),
-    imageId: uuid('image_id')
-      .notNull()
-      .references(() => uploads.id, { onDelete: 'restrict' }),
-    imageAlt: varchar('image_alt', { length: 200 }).notNull(),
+    // Nullable so admin can remove the image without deleting the story.
+    imageId: uuid('image_id').references(() => uploads.id, { onDelete: 'restrict' }),
+    imageAlt: varchar('image_alt', { length: 200 }),
     isActive: boolean('is_active').notNull().default(false),
     ...contentAuditColumns(),
   },

@@ -4,6 +4,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mainRouter from './index';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware'
+import { uploadRootDir } from './services/upload.service';
 const PORT = process.env.PORT || 3000;
 
 const app = express();
@@ -17,6 +18,15 @@ app.use(cors({
 }));
 app.use(cookieParser());    
 
+// Serves the files written by the upload service; keys are content-addressed by UUID.
+app.use(
+  '/uploads',
+  express.static(uploadRootDir, {
+    immutable: true,
+    maxAge: '30d',
+    index: false,
+  }),
+);
 
 // Use the main router
 app.use('/api/v1/', mainRouter);
