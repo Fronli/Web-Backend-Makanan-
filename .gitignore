@@ -1,8 +1,7 @@
+.vscode/
 # dependencies (bun install)
 node_modules
-
-.dep.listapi.md
-schemadatabase.md
+dev/
 
 .commandcode/
 

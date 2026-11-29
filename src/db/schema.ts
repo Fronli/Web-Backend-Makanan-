@@ -10,6 +10,7 @@ import {
   jsonb,
   numeric,
   pgTable,
+  pgSequence,
   smallint,
   text,
   timestamp,
@@ -230,6 +231,9 @@ export const testimonials = pgTable(
 // 3. Pesanan, Pembayaran, Pickup, & Rating
 // ============================================================================
 
+// Order numbers use a sequence, never COUNT(*) + 1 (see schemadatabase.md).
+export const orderNumberSequence = pgSequence('order_number_seq');
+
 export type OrderStatus =
   | 'awaiting_payment'
   | 'paid'
@@ -355,6 +359,9 @@ export const paymentAttempts = pgTable(
     isActive: boolean('is_active').notNull().default(true),
     snapTokenEncrypted: text('snap_token_encrypted'),
     redirectUrl: text('redirect_url'),
+    // Dynamic QRIS (Core API /v2/charge) returns a QR payload and an expiry, not a Snap session.
+    qrString: text('qr_string'),
+    qrUrl: text('qr_url'),
     providerStatus: varchar('provider_status', { length: 50 }),
     fraudStatus: varchar('fraud_status', { length: 30 }),
     paymentType: varchar('payment_type', { length: 50 }),

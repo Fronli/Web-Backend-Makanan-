@@ -85,3 +85,14 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   }
   return next();
 }
+
+// Customer-facing order endpoints must not be usable by an admin acting as a buyer.
+export function requireCustomer(req: Request, res: Response, next: NextFunction) {
+  if (!req.user) {
+    return res.status(401).json({ success: false, message: 'Silakan login terlebih dahulu' });
+  }
+  if (req.user.role !== 'client') {
+    return res.status(403).json({ success: false, message: 'Akses ditolak' });
+  }
+  return next();
+}
