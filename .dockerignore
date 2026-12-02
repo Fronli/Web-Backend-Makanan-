@@ -1,0 +1,12 @@
+node_modules
+uploads
+.env
+.env.*
+.git
+.gitignore
+*.md
+tmp_*
+.DS_Store
+coverage
+out
+dist

@@ -74,6 +74,17 @@ export const handleMidtransNotification = async (req: Request, res: Response) =>
     return res.status(200).json({ message: 'Event dicatat untuk rekonsiliasi.' });
   }
 
+  // The callback may never change the recorded amount: compare decimal-exact first.
+  const callbackAmount = Number(grossAmount);
+  if (!Number.isFinite(callbackAmount) || Math.round(callbackAmount) !== attempt.amount) {
+    await db
+      .update(paymentWebhookEvents)
+      .set({ processingStatus: 'dead_letter', lastErrorCode: 'AMOUNT_MISMATCH' })
+      .where(eq(paymentWebhookEvents.fingerprint, fingerprint));
+
+    return res.status(200).json({ message: 'Nominal tidak cocok. Event disimpan untuk pemeriksaan.' });
+  }
+
   // Confirm with the provider before touching money-related state.
   const providerStatus = await getTransactionStatus(orderId);
   const authoritativeStatus = providerStatus?.transactionStatus ?? transactionStatus;
@@ -152,6 +163,83 @@ export const handleMidtransNotification = async (req: Request, res: Response) =>
       }
     });
     return res.status(200).json({ message: 'Pembayaran kedaluwarsa.' });
+  }
+
+  // Provider-failed attempts. The order is only closed if it was never paid.
+  if (authoritativeStatus === 'deny' || authoritativeStatus === 'failure') {
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(paymentAttempts)
+        .set({ paymentStatus: 'failed', providerStatus: authoritativeStatus, isActive: false, updatedAt: now })
+        .where(eq(paymentAttempts.id, attempt.id));
+
+      if (order.orderStatus === 'awaiting_payment') {
+        await tx
+          .update(orders)
+          .set({ orderStatus: 'cancelled', cancelledAt: now, updatedAt: now })
+          .where(eq(orders.id, order.id));
+      }
+    });
+    return res.status(200).json({ message: 'Pembayaran gagal.' });
+  }
+
+  if (authoritativeStatus === 'cancel') {
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(paymentAttempts)
+        .set({ paymentStatus: 'cancelled', providerStatus: authoritativeStatus, isActive: false, updatedAt: now })
+        .where(eq(paymentAttempts.id, attempt.id));
+
+      if (order.orderStatus === 'awaiting_payment') {
+        await tx
+          .update(orders)
+          .set({ orderStatus: 'cancelled', cancelledAt: now, updatedAt: now })
+          .where(eq(orders.id, order.id));
+      }
+    });
+    return res.status(200).json({ message: 'Pembayaran dibatalkan.' });
+  }
+
+  // Money going back out: record it and block the handover until handled.
+  if (
+    authoritativeStatus === 'refund' ||
+    authoritativeStatus === 'partial_refund' ||
+    authoritativeStatus === 'chargeback' ||
+    authoritativeStatus === 'partial_chargeback'
+  ) {
+    const now = new Date();
+    const paymentStatus =
+      authoritativeStatus === 'refund'
+        ? 'refunded'
+        : authoritativeStatus === 'partial_refund'
+          ? 'partially_refunded'
+          : 'disputed';
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(paymentAttempts)
+        .set({
+          paymentStatus,
+          providerStatus: authoritativeStatus,
+          isActive: false,
+          lastSyncedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(paymentAttempts.id, attempt.id));
+
+      await tx
+        .update(orders)
+        .set({
+          paymentStatus,
+          requiresReview: true,
+          reviewReason: `Pembayaran ${authoritativeStatus} dari provider perlu penanganan admin.`,
+          updatedAt: now,
+        })
+        .where(eq(orders.id, order.id));
+    });
+    return res.status(200).json({ message: 'Perubahan dana dicatat untuk peninjauan.' });
   }
 
   await db

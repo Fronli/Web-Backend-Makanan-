@@ -5,6 +5,12 @@ import { orders, paymentAttempts } from '../db/schema';
 import { createQrisCharge, getTransactionStatus } from '../services/midtrans.service';
 import { findOwnedOrder } from '../services/order.service';
 import { settlePaid } from '../services/payment.service';
+import {
+  findIdempotentReplay,
+  getIdempotencyKey,
+  hashPayload,
+  storeIdempotentResult,
+} from '../services/idempotency.service';
 import { isUuid } from '../utils/validation.util';
 
 const ENVIRONMENT = process.env.MIDTRANS_ENVIRONMENT === 'production' ? 'production' : 'sandbox';
@@ -36,6 +42,28 @@ export const createPayment = async (req: Request, res: Response) => {
 
   const order = await findOwnedOrder(id, req.user!.id);
   if (!order) return fail(res, 404, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan.');
+
+  // Unique index on the active attempt already prevents double billing; the key makes replays deterministic.
+  const idempotencyKey = getIdempotencyKey(req);
+  const scope = `POST /orders/${id}/payment`;
+  if (idempotencyKey) {
+    const replay = await findIdempotentReplay({
+      userId: req.user!.id,
+      scope,
+      key: idempotencyKey,
+      requestHash: hashPayload({}),
+    });
+
+    if (replay && 'conflict' in replay) {
+      return fail(
+        res,
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'Idempotency-Key sudah dipakai dengan payload berbeda.',
+      );
+    }
+    if (replay) return res.status(replay.responseStatus).json(replay.responseBody);
+  }
 
   if (order.paymentStatus === 'paid') {
     return fail(res, 409, 'ORDER_ALREADY_PAID', 'Pesanan sudah dibayar.');
@@ -118,7 +146,21 @@ export const createPayment = async (req: Request, res: Response) => {
     .set({ paymentStatus: 'pending', updatedAt: new Date() })
     .where(eq(orders.id, id));
 
-  return res.status(201).json({ data: serializeAttempt(updated!) });
+  const responseBody = { data: serializeAttempt(updated!) };
+
+  if (idempotencyKey) {
+    await storeIdempotentResult({
+      userId: req.user!.id,
+      scope,
+      key: idempotencyKey,
+      requestHash: hashPayload({}),
+      responseStatus: 201,
+      responseBody,
+      orderId: id,
+    });
+  }
+
+  return res.status(201).json(responseBody);
 };
 
 export const syncPayment = async (req: Request, res: Response) => {

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import adminOrderRouter from './routes/admin-order.routes';
 import authRouter from './routes/auth.routes';
 import bannerRouter from './routes/banner.routes';
 import faqRouter from './routes/faq.routes';
@@ -12,6 +13,7 @@ const mainRouter = Router();
 
 mainRouter.use('/auth', authRouter);
 mainRouter.use('/admin/uploads', uploadRouter);
+mainRouter.use('/admin', adminOrderRouter);
 mainRouter.use('/', bannerRouter);
 mainRouter.use('/', faqRouter);
 mainRouter.use('/', storyRouter);

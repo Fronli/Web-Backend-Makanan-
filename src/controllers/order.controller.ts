@@ -11,6 +11,12 @@ import {
   recordStatusHistory,
   type QuoteItem,
 } from '../services/order.service';
+import {
+  findIdempotentReplay,
+  getIdempotencyKey,
+  hashPayload,
+  storeIdempotentResult,
+} from '../services/idempotency.service';
 import { isUuid } from '../utils/validation.util';
 
 type FieldErrors = Record<string, string[]>;
@@ -128,6 +134,27 @@ export const createOrder = async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const { customer_name, customer_phone, notes } = body;
 
+  // Replaying the same Idempotency-Key + body must return the original order.
+  const idempotencyKey = getIdempotencyKey(req);
+  if (idempotencyKey) {
+    const replay = await findIdempotentReplay({
+      userId: req.user!.id,
+      scope: 'POST /orders',
+      key: idempotencyKey,
+      requestHash: hashPayload(body),
+    });
+
+    if (replay && 'conflict' in replay) {
+      return res.status(409).json({
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: 'Idempotency-Key sudah dipakai dengan payload berbeda.',
+        },
+      });
+    }
+    if (replay) return res.status(replay.responseStatus).json(replay.responseBody);
+  }
+
   const fields: FieldErrors = {};
   const parsedItems = parseItems(body.items);
   if (!parsedItems.ok) fields.items = [parsedItems.error];
@@ -208,9 +235,21 @@ export const createOrder = async (req: Request, res: Response) => {
     return { order: order!, items };
   });
 
-  return res.status(201).json({
-    data: serializeOrder(result.order, result.items),
-  });
+  const responseBody = { data: serializeOrder(result.order, result.items) };
+
+  if (idempotencyKey) {
+    await storeIdempotentResult({
+      userId: req.user!.id,
+      scope: 'POST /orders',
+      key: idempotencyKey,
+      requestHash: hashPayload(body),
+      responseStatus: 201,
+      responseBody,
+      orderId: result.order.id,
+    });
+  }
+
+  return res.status(201).json(responseBody);
 };
 
 export const listOrders = async (req: Request, res: Response) => {
