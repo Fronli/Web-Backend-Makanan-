@@ -78,39 +78,43 @@ export const listPublicRatings = async (req: Request, res: Response) => {
   });
 };
 
+/**
+ * Admin membuat ulasan untuk pesanan pelanggan yang sudah completed.
+ * Ulasan selalu terikat ke pemilik order, bukan ke admin yang membuatnya.
+ */
 export const createRating = async (req: Request, res: Response) => {
-  const orderId = String(req.params.id ?? '');
   const body = req.body ?? {};
-  const { score, comment } = body;
-
-  if (!isUuid(orderId)) {
-    return notFound(res, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan.');
-  }
+  const { order_id, score, comment, status } = body;
 
   const fields: Record<string, string[]> = {};
-  const unknownFields = Object.keys(body).filter((key) => key !== 'score' && key !== 'comment');
+  const allowed = ['order_id', 'score', 'comment', 'status'];
+  const unknownFields = Object.keys(body).filter((key) => !allowed.includes(key));
   if (unknownFields.length) fields.body = [`Properti tidak dikenal: ${unknownFields.join(', ')}.`];
 
+  if (!isUuid(order_id)) {
+    fields.order_id = ['order_id wajib berupa UUID yang valid.'];
+  }
   if (typeof score !== 'number' || !Number.isInteger(score) || score < 1 || score > 5) {
     fields.score = ['score harus berupa bilangan bulat 1 sampai 5.'];
   }
   if (comment != null && (typeof comment !== 'string' || comment.trim().length > MAX_COMMENT_LENGTH)) {
     fields.comment = [`Komentar maksimal ${MAX_COMMENT_LENGTH} karakter.`];
   }
+  if (status !== undefined && !STATUSES.includes(status)) {
+    fields.status = [`status harus bernilai ${STATUSES.join(', ')}.`];
+  }
 
   if (Object.keys(fields).length > 0) return invalid(res, fields);
 
-  // Ownership is decided by the session, never by the body. Foreign orders stay hidden behind 404.
   const [order] = await db
     .select({ id: orders.id, customerId: orders.customerId, orderStatus: orders.orderStatus })
     .from(orders)
-    .where(eq(orders.id, orderId))
+    .where(eq(orders.id, order_id))
     .limit(1);
 
-  if (!order || order.customerId !== req.user!.id) {
-    return notFound(res, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan.');
+  if (!order) {
+    return invalid(res, { order_id: ['Pesanan tidak ditemukan.'] });
   }
-
   if (order.orderStatus !== 'completed') {
     return res.status(409).json({
       error: { code: 'ORDER_NOT_COMPLETED', message: 'Ulasan hanya dapat dibuat untuk pesanan selesai.' },
@@ -120,7 +124,7 @@ export const createRating = async (req: Request, res: Response) => {
   const [existing] = await db
     .select({ id: ratings.id })
     .from(ratings)
-    .where(eq(ratings.orderId, orderId))
+    .where(eq(ratings.orderId, order_id))
     .limit(1);
 
   if (existing) {
@@ -132,10 +136,13 @@ export const createRating = async (req: Request, res: Response) => {
   const [rating] = await db
     .insert(ratings)
     .values({
-      orderId,
-      clientId: req.user!.id,
+      orderId: order_id,
+      clientId: order.customerId,
       score,
       comment: comment?.trim() || null,
+      status: status ?? 'pending',
+      moderatedBy: req.user!.id,
+      moderatedAt: new Date(),
     })
     .returning();
 
@@ -148,7 +155,7 @@ export const createRating = async (req: Request, res: Response) => {
       status: rating!.status,
       created_at: rating!.createdAt,
     },
-    message: 'Ulasan berhasil dikirim dan menunggu moderasi',
+    message: 'Ulasan berhasil dibuat',
   });
 };
 
@@ -224,13 +231,13 @@ export const listRatings = async (req: Request, res: Response) => {
   });
 };
 
-export const moderateRating = async (req: Request, res: Response) => {
+export const updateRating = async (req: Request, res: Response) => {
   const id = String(req.params.id ?? '');
   const body = req.body ?? {};
 
   const [current] = isUuid(id)
     ? await db
-        .select({ id: ratings.id, status: ratings.status })
+        .select({ id: ratings.id, status: ratings.status, moderationReason: ratings.moderationReason })
         .from(ratings)
         .where(and(eq(ratings.id, id), isNull(ratings.deletedAt)))
         .limit(1)
@@ -239,15 +246,19 @@ export const moderateRating = async (req: Request, res: Response) => {
   if (!current) return notFound(res);
 
   const fields: Record<string, string[]> = {};
-  const unknownFields = Object.keys(body).filter(
-    (key) => key !== 'status' && key !== 'moderation_reason',
-  );
+  const allowed = ['score', 'comment', 'status', 'moderation_reason'];
+  const unknownFields = Object.keys(body).filter((key) => !allowed.includes(key));
   if (unknownFields.length) fields.body = [`Properti tidak dikenal: ${unknownFields.join(', ')}.`];
 
-  const { status, moderation_reason } = body;
+  const { score, comment, status, moderation_reason } = body;
 
-  if (status === undefined && moderation_reason === undefined) {
-    fields.body = ['Minimal kirim status atau moderation_reason untuk diubah.'];
+  if (score !== undefined && (typeof score !== 'number' || !Number.isInteger(score) || score < 1 || score > 5)) {
+    fields.score = ['score harus berupa bilangan bulat 1 sampai 5.'];
+  }
+  if (comment !== undefined && comment !== null) {
+    if (typeof comment !== 'string' || comment.trim().length > MAX_COMMENT_LENGTH) {
+      fields.comment = [`Komentar maksimal ${MAX_COMMENT_LENGTH} karakter.`];
+    }
   }
   if (status !== undefined && !STATUSES.includes(status)) {
     fields.status = [`status harus bernilai ${STATUSES.join(', ')}.`];
@@ -255,11 +266,14 @@ export const moderateRating = async (req: Request, res: Response) => {
   if (moderation_reason != null && typeof moderation_reason !== 'string') {
     fields.moderation_reason = ['moderation_reason harus berupa teks atau null.'];
   }
+  if (score === undefined && comment === undefined && status === undefined && moderation_reason === undefined) {
+    fields.body = ['Minimal kirim satu field untuk diubah.'];
+  }
 
   // Hiding a review always needs a recorded reason; publishing/restoring does not.
   const nextStatus = status ?? current.status;
   const reason = moderation_reason === undefined ? undefined : moderation_reason?.trim() || null;
-  if (nextStatus === 'hidden' && !reason) {
+  if (nextStatus === 'hidden' && !reason && !current.moderationReason) {
     fields.moderation_reason = ['Alasan wajib diisi saat menyembunyikan ulasan.'];
   }
 
@@ -268,10 +282,12 @@ export const moderateRating = async (req: Request, res: Response) => {
   const [updated] = await db
     .update(ratings)
     .set({
+      ...(score !== undefined && { score }),
+      ...(comment !== undefined && { comment: comment?.trim() || null }),
       ...(status !== undefined && { status }),
       ...(reason !== undefined && { moderationReason: reason }),
       // Restoring to published/pending clears the stale moderation trail.
-      ...(status !== undefined && status !== 'hidden' && { moderationReason: null }),
+      ...(status !== undefined && status !== 'hidden' && reason === undefined && { moderationReason: null }),
       moderatedBy: req.user!.id,
       moderatedAt: new Date(),
       updatedAt: new Date(),
@@ -289,6 +305,38 @@ export const moderateRating = async (req: Request, res: Response) => {
       moderation_reason: updated!.moderationReason,
       moderated_at: updated!.moderatedAt,
     },
-    message: 'Moderasi ulasan berhasil disimpan',
+    message: 'Ulasan berhasil diperbarui',
   });
+};
+
+/** Soft delete oleh admin, wajib menyertakan alasan agar jejak audit jelas. */
+export const deleteRating = async (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '');
+  const body = req.body ?? {};
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+
+  if (!reason) {
+    return invalid(res, { reason: ['Alasan penghapusan wajib diisi.'] });
+  }
+  if (reason.length > 1000) {
+    return invalid(res, { reason: ['Alasan penghapusan maksimal 1000 karakter.'] });
+  }
+
+  const now = new Date();
+  const [deleted] = isUuid(id)
+    ? await db
+        .update(ratings)
+        .set({
+          deletedAt: now,
+          deletedBy: req.user!.id,
+          deletionReason: reason,
+          updatedAt: now,
+        })
+        .where(and(eq(ratings.id, id), isNull(ratings.deletedAt)))
+        .returning({ id: ratings.id })
+    : [];
+
+  if (!deleted) return notFound(res);
+
+  return res.status(204).send();
 };

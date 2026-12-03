@@ -7,6 +7,7 @@ import menuRouter from './routes/menu.routes';
 import orderRouter from './routes/order.routes';
 import ratingRouter from './routes/rating.routes';
 import storyRouter from './routes/story.routes';
+import testimonialRouter from './routes/testimonial.routes';
 import uploadRouter from './routes/upload.routes';
 
 const mainRouter = Router();
@@ -20,5 +21,6 @@ mainRouter.use('/', storyRouter);
 mainRouter.use('/', menuRouter);
 mainRouter.use('/', orderRouter);
 mainRouter.use('/', ratingRouter);
+mainRouter.use('/', testimonialRouter);
 
 export default mainRouter;
